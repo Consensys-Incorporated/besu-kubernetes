@@ -102,8 +102,9 @@ node:
     dataPath: "/data/besu"
     keysPath: "/keys"
     privateKeyPath: "/keys/nodekey"
-    # Run with this private key (hex) instead of the node's generated one, e.g. a validator's key to fail it over
-    # onto this node. Besu derives the public key and enode from it. Leave empty to use the node's own keys.
+    # Emergency override: run with this private key (hex) instead of the node's own, e.g. to promote an RPC node to a
+    # validator during recovery. Bypasses the hooks and Key Vault / Secrets Manager, so they keep the node's original
+    # keys; treat it as temporary (see the README). Leave empty to use the node's own keys.
     nodekey: ""
     genesisFilePath: "/etc/genesis/genesis.json"
     logging: INFO

@@ -145,9 +145,9 @@ kubectl get secret <fullname>-keys -n <namespace>
 kubectl describe externalsecret <fullname>-keys -n <namespace>   # auth / missing-key errors show here
 ```
 
-### Supplying a node key (`node.besu.nodekey`)
+### Emergency node key override (`node.besu.nodekey`)
 
-To run a node with a specific private key instead of its generated one, for example to fail a validator over onto a synced RPC node, set `node.besu.nodekey` to the key in hex. Besu derives the public key and enode from it.
+`node.besu.nodekey` is a break-glass option for recovery, for example promoting a synced RPC node to a validator when the region running the validators is down. It isn't the normal way to set or change a node's keys. Set it to the private key in hex; besu derives the public key, enode and address from it at startup.
 
 ```bash
 helm upgrade <release> ./charts/besu-node -f <values> --set node.besu.nodekey=<private-key-hex>
@@ -155,10 +155,16 @@ helm upgrade <release> ./charts/besu-node -f <values> --set node.besu.nodekey=<p
 
 The chart stores the key in a `<fullname>-nodekey` Secret and points besu at it, and the pod restarts by itself. The node's own keys in `<fullname>-keys` are left untouched, so unsetting the value switches it back.
 
+**What it doesn't update.** The pre-install hook normally keeps a node's keys, the `besu-peers` static nodes and the `<fullname>-address` ConfigMap in step, and with `cloudNativeServices: true` it writes the keys to Key Vault / Secrets Manager. The override bypasses all of that, so while it's set:
+
+- Key Vault / Secrets Manager (and `<fullname>-keys`) still hold the node's original keys, not the ones it's running with.
+- `besu-peers` still lists the node's original enode. The node still dials its own static peers, so it joins the network. If node permissioning is on, add the new enode to the allowlist.
+- `<fullname>-address` still shows the original address.
+
+Treat it as temporary. Once things are stable, either unset it, or move the role onto a node that owns those keys properly, e.g. a `besu-node-validator-<N>` release, whose hook reuses that validator's existing keys in the vault and adds its enode to `besu-peers`.
+
 - **Never run two nodes with the same validator key.** Stop the original node (e.g. scale it to 0) before you switch, and switch back before you start it again.
-- **The key ends up in your Helm values and release history.** Keep values files that contain it out of source control, or pass it with `--set` from your secret store.
-- **Static peers aren't updated.** The node's new enode isn't in `besu-peers`, but it still dials its own static peers, so it joins the network. If node permissioning is on, add the new enode to the allowlist.
-- **With `cloudNativeServices: true`, the key bypasses Key Vault / Secrets Manager.** The chart writes it straight into the `<fullname>-nodekey` Kubernetes Secret, not through External Secrets, and nothing in the vault is created or changed. Only the private key is needed, because besu derives the public key, enode and address itself at startup. To keep the key out of Helm, read it from the vault at failover time and pass it with `--set`, e.g. `--set node.besu.nodekey=$(aws secretsmanager get-secret-value --secret-id besu-node-validator-1-nodekey --query SecretString --output text)`, or the `az keyvault secret show ... --query value -o tsv` equivalent. It still ends up in the release history.
+- **The key ends up in Helm's release history.** Don't put it in a values file in source control. Read it from your vault at recovery time and pass it with `--set`, e.g. `--set node.besu.nodekey=$(aws secretsmanager get-secret-value --secret-id besu-node-validator-1-nodekey --query SecretString --output text)`, or the `az keyvault secret show ... --query value -o tsv` equivalent.
 
 ## Local Development:
 
