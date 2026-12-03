@@ -145,6 +145,20 @@ kubectl get secret <fullname>-keys -n <namespace>
 kubectl describe externalsecret <fullname>-keys -n <namespace>   # auth / missing-key errors show here
 ```
 
+### Supplying a node key (`node.besu.nodekey`)
+
+To run a node with a specific private key instead of its generated one, for example to fail a validator over onto a synced RPC node, set `node.besu.nodekey` to the key in hex. Besu derives the public key and enode from it.
+
+```bash
+helm upgrade <release> ./charts/besu-node -f <values> --set node.besu.nodekey=<private-key-hex>
+```
+
+The chart stores the key in a `<fullname>-nodekey` Secret and points besu at it, and the pod restarts by itself. The node's own keys in `<fullname>-keys` are left untouched, so unsetting the value switches it back.
+
+- **Never run two nodes with the same validator key.** Stop the original node (e.g. scale it to 0) before you switch, and switch back before you start it again.
+- **The key ends up in your Helm values and release history.** Keep values files that contain it out of source control, or pass it with `--set` from your secret store.
+- **Static peers aren't updated.** The node's new enode isn't in `besu-peers`, but it still dials its own static peers, so it joins the network. If node permissioning is on, add the new enode to the allowlist.
+
 ## Local Development:
 
 These charts are built for cloud clusters (`azure` and `aws`). `cluster.provider: local` is for local development and testing only. Each node's data goes in a static `hostPath` PersistentVolume at `/tmp/<release>` on the Kubernetes node, not in a volume from the cluster's StorageClass. This is deliberate, to keep local setups simple. Treat the chain as disposable:

@@ -102,6 +102,9 @@ node:
     dataPath: "/data/besu"
     keysPath: "/keys"
     privateKeyPath: "/keys/nodekey"
+    # Run with this private key (hex) instead of the node's generated one, e.g. a validator's key to fail it over
+    # onto this node. Besu derives the public key and enode from it. Leave empty to use the node's own keys.
+    nodekey: ""
     genesisFilePath: "/etc/genesis/genesis.json"
     logging: INFO
     customLabels: {}               # added to the StatefulSet and its pods, e.g. besu-role: rpc for a shared RPC LoadBalancer Service
