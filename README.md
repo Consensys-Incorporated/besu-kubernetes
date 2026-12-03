@@ -158,6 +158,7 @@ The chart stores the key in a `<fullname>-nodekey` Secret and points besu at it,
 - **Never run two nodes with the same validator key.** Stop the original node (e.g. scale it to 0) before you switch, and switch back before you start it again.
 - **The key ends up in your Helm values and release history.** Keep values files that contain it out of source control, or pass it with `--set` from your secret store.
 - **Static peers aren't updated.** The node's new enode isn't in `besu-peers`, but it still dials its own static peers, so it joins the network. If node permissioning is on, add the new enode to the allowlist.
+- **With `cloudNativeServices: true`, the key bypasses Key Vault / Secrets Manager.** The chart writes it straight into the `<fullname>-nodekey` Kubernetes Secret, not through External Secrets, and nothing in the vault is created or changed. Only the private key is needed, because besu derives the public key, enode and address itself at startup. To keep the key out of Helm, read it from the vault at failover time and pass it with `--set`, e.g. `--set node.besu.nodekey=$(aws secretsmanager get-secret-value --secret-id besu-node-validator-1-nodekey --query SecretString --output text)`, or the `az keyvault secret show ... --query value -o tsv` equivalent. It still ends up in the release history.
 
 ## Local Development:
 
