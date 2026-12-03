@@ -19,7 +19,7 @@ data:
     data-path={{ .Values.node.besu.dataPath | quote }}
     genesis-file={{ .Values.node.besu.genesisFilePath | quote }}
     logging={{ .Values.node.besu.logging | quote }}
-    node-private-key-file={{ .Values.node.besu.privateKeyPath | quote }}
+    node-private-key-file={{ if .Values.node.besu.nodekey }}"/nodekey/nodekey"{{ else }}{{ .Values.node.besu.privateKeyPath | quote }}{{ end }}
 
     {{ if .Values.node.besu.identity -}}
     identity={{ .Values.node.besu.identity | quote }}

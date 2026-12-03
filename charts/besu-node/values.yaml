@@ -102,6 +102,10 @@ node:
     dataPath: "/data/besu"
     keysPath: "/keys"
     privateKeyPath: "/keys/nodekey"
+    # Emergency override: run with this private key (hex) instead of the node's own, e.g. to promote an RPC node to a
+    # validator during recovery. Bypasses the hooks and Key Vault / Secrets Manager, so they keep the node's original
+    # keys; treat it as temporary (see the README). Leave empty to use the node's own keys.
+    nodekey: ""
     genesisFilePath: "/etc/genesis/genesis.json"
     logging: INFO
     customLabels: {}               # added to the StatefulSet and its pods, e.g. besu-role: rpc for a shared RPC LoadBalancer Service

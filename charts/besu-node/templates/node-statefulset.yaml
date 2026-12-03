@@ -64,6 +64,10 @@ spec:
         {{ $labelName }}: {{ $labelValue | quote }}
         {{- end }}
       annotations:
+        {{- if .Values.node.besu.nodekey }}
+        # restarts the pod when the supplied nodekey changes
+        checksum/nodekey: {{ .Values.node.besu.nodekey | sha256sum }}
+        {{- end }}
         {{- if .Values.node.besu.metrics.enabled }}
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ .Values.node.besu.metrics.port | quote }}
@@ -161,6 +165,11 @@ spec:
           - name: besu-keys
             mountPath: {{ .Values.node.besu.keysPath }}
             readOnly: true
+{{- if .Values.node.besu.nodekey }}
+          - name: besu-nodekey
+            mountPath: /nodekey
+            readOnly: true
+{{- end }}
           - name: genesis
             mountPath: /etc/genesis
             readOnly: true
@@ -233,6 +242,11 @@ spec:
       - name: besu-keys
         secret:
           secretName: {{ include "besu-node.fullname" . }}-keys
+{{- if .Values.node.besu.nodekey }}
+      - name: besu-nodekey
+        secret:
+          secretName: {{ include "besu-node.fullname" . }}-nodekey
+{{- end }}
 {{- if .Values.node.besu.permissions.enabled }}
       - name: permissions-config
         configMap:

@@ -145,6 +145,27 @@ kubectl get secret <fullname>-keys -n <namespace>
 kubectl describe externalsecret <fullname>-keys -n <namespace>   # auth / missing-key errors show here
 ```
 
+### Emergency node key override (`node.besu.nodekey`)
+
+`node.besu.nodekey` is a break-glass option for recovery, for example promoting a synced RPC node to a validator when the region running the validators is down. It isn't the normal way to set or change a node's keys. Set it to the private key in hex; besu derives the public key, enode and address from it at startup.
+
+```bash
+helm upgrade <release> ./charts/besu-node -f <values> --set node.besu.nodekey=<private-key-hex>
+```
+
+The chart stores the key in a `<fullname>-nodekey` Secret and points besu at it, and the pod restarts by itself. The node's own keys in `<fullname>-keys` are left untouched, so unsetting the value switches it back.
+
+**What it doesn't update.** The pre-install hook normally keeps a node's keys, the `besu-peers` static nodes and the `<fullname>-address` ConfigMap in step, and with `cloudNativeServices: true` it writes the keys to Key Vault / Secrets Manager. The override bypasses all of that, so while it's set:
+
+- Key Vault / Secrets Manager (and `<fullname>-keys`) still hold the node's original keys, not the ones it's running with.
+- `besu-peers` still lists the node's original enode. The node still dials its own static peers, so it joins the network. If node permissioning is on, add the new enode to the allowlist.
+- `<fullname>-address` still shows the original address.
+
+Treat it as temporary. Once things are stable, either unset it, or move the role onto a node that owns those keys properly, e.g. a `besu-node-validator-<N>` release, whose hook reuses that validator's existing keys in the vault and adds its enode to `besu-peers`.
+
+- **Never run two nodes with the same validator key.** Stop the original node (e.g. scale it to 0) before you switch, and switch back before you start it again.
+- **The key ends up in Helm's release history.** Don't put it in a values file in source control. Read it from your vault at recovery time and pass it with `--set`, e.g. `--set node.besu.nodekey=$(aws secretsmanager get-secret-value --secret-id besu-node-validator-1-nodekey --query SecretString --output text)`, or the `az keyvault secret show ... --query value -o tsv` equivalent.
+
 ## Local Development:
 
 These charts are built for cloud clusters (`azure` and `aws`). `cluster.provider: local` is for local development and testing only. Each node's data goes in a static `hostPath` PersistentVolume at `/tmp/<release>` on the Kubernetes node, not in a volume from the cluster's StorageClass. This is deliberate, to keep local setups simple. Treat the chain as disposable:
