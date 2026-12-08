@@ -84,17 +84,24 @@ storage:
     diskIOPSReadWrite: ""
     diskMBpsReadWrite: ""
 
-# Scheduled VolumeSnapshots of this node's data disk, via SnapScheduler (https://backube.github.io/snapscheduler/).
-# Optional and off by default. Enabling it only renders a SnapshotSchedule, so SnapScheduler and a
-# VolumeSnapshotClass for the disk's CSI driver must already be in the cluster (see the README).
-snapshots:
+# Scheduled VolumeSnapshots of this node's data disk, via SnapScheduler (https://backube.github.io/snapscheduler/),
+# and restoring the disk from one. Same keys as ethereum-helm-charts. aws/azure only, not local-nvme.
+# SnapScheduler isn't a chart dependency: install it in the cluster first (see the README).
+snapshot:
   enabled: false
-  schedule: "0 0 * * *"          # cron, evaluated in UTC
-  snapshotClassName: ""          # VolumeSnapshotClass to use; empty = the cluster's default class
+  schedule: "@weekly"            # cron (UTC), or @hourly | @daily | @weekly
+  # VolumeSnapshotClass to use. Empty = the chart creates <fullname>-vsc for the disk's CSI driver
+  snapshotClassName: ""
   retention:
-    maxCount: 7                  # snapshots kept; older ones are deleted. Empty = no limit
-    expires: ""                  # or delete snapshots older than this, e.g. "168h"
+    expires: "168h"              # delete snapshots older than this; empty = no age limit
+    maxCount: 10                 # and keep at most this many; empty = no count limit
   labels: {}                     # extra labels for the VolumeSnapshots it creates
+
+restore:
+  enabled: false
+  # VolumeSnapshot (in the release namespace) to create the data disk from. Only used when the PVC is
+  # created, i.e. a new release, or after deleting the StatefulSet and the PVC (see the README)
+  snapshot: ""
 
 # fixes permissions of volumes because besu runs as user `besu` and volumes prefer `root`
 volumePermissionsFix:

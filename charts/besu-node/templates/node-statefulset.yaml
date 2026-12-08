@@ -47,6 +47,13 @@ spec:
       resources:
         requests:
           storage: "{{ .Values.storage.pvcSizeLimit }}"
+{{- if and .Values.restore.enabled (has .Values.cluster.provider (list "aws" "azure")) }}
+      # Create the data disk from a VolumeSnapshot. Only applies when the PVC is created
+      dataSource:
+        apiGroup: snapshot.storage.k8s.io
+        kind: VolumeSnapshot
+        name: {{ required "restore.snapshot must name a VolumeSnapshot when restore.enabled is true" .Values.restore.snapshot }}
+{{- end }}
   template:
     metadata:
       labels:
