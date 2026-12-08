@@ -281,3 +281,79 @@ Before you turn either on:
 - **Expose RPC nodes only.** Don't expose validators or bootnodes.
 - **Lock down the API.** By default RPC has no authentication (`node.besu.rpc.authenticationEnabled: false`) and `node.besu.rpc.api` includes `ADMIN`, `DEBUG` and `PERM`. Turn authentication on, cut the API list down to what clients need (for example `["ETH","NET","WEB3"]`), or both.
 - **Use a controller that routes to pods.** The node Service is headless (`node.service.headless: true`), so the Ingress or Gateway has to send traffic straight to the pod. Traefik, ingress-nginx, Envoy Gateway and the AWS Load Balancer Controller with `alb.ingress.kubernetes.io/target-type: ip` do this. Controllers that need a NodePort Service, such as the AWS controller's `instance` target type, won't work, because the chart doesn't create one.
+
+### _Volume snapshots and restore (optional):_
+
+The chart doesn't take backups. To snapshot a node's data disk on a schedule, add a CSI VolumeSnapshotClass and [SnapScheduler](https://backube.github.io/snapscheduler/), an operator that creates `VolumeSnapshot`s on a cron schedule and prunes old ones. You don't need to snapshot every node. Snapshot the ones that are slow to rebuild, usually an archive node (`dataStorageFormat: FOREST`, `syncMode: FULL`), which holds the full chain history. A snapshot can only be restored into a node with the same `dataStorageFormat`: besu won't open a FOREST database as BONSAI, or the reverse.
+
+**1. Snapshot support.** Check that the `VolumeSnapshot` CRDs exist (`kubectl get crd volumesnapshots.snapshot.storage.k8s.io`) and that there's a VolumeSnapshotClass for your disk driver (`kubectl get volumesnapshotclass`). AKS ships the CRDs and snapshot controller, but a cluster may have no class. On EKS, install the `snapshot-controller` add-on. Then add a class:
+
+```yaml
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: besu-azuredisk-vsc
+driver: disk.csi.azure.com      # ebs.csi.aws.com on AWS
+deletionPolicy: Delete           # Azure snapshots are deleted with their VolumeSnapshot
+parameters:
+  incremental: "true"            # Azure only; Premium SSD v2 and Ultra Disk only support incremental snapshots
+```
+
+**2. SnapScheduler.**
+
+```bash
+helm repo add backube https://backube.github.io/helm-charts/
+helm install snapscheduler backube/snapscheduler -n snapscheduler --create-namespace
+```
+
+**3. A schedule** in the node's namespace. `claimSelector` picks PVCs by label. The StatefulSet copies its selector labels onto the PVCs it creates, so every besu-node PVC carries `app.kubernetes.io/release: <release>`. The cron spec runs in UTC:
+
+```yaml
+apiVersion: snapscheduler.backube/v1
+kind: SnapshotSchedule
+metadata:
+  name: besu-archive-12h
+  namespace: besu
+spec:
+  claimSelector:
+    matchLabels:
+      app.kubernetes.io/release: besu-node-archive
+  schedule: "30 9,21 * * *"      # 09:30 and 21:30 UTC
+  retention:
+    maxCount: 14                 # snapshots kept per PVC; older ones are deleted
+  snapshotTemplate:
+    snapshotClassName: besu-azuredisk-vsc
+```
+
+Check it with `kubectl get snapshotschedule -n <namespace>` (`status.nextSnapshotTime`) and `kubectl get volumesnapshot -n <namespace>`.
+
+- **A snapshot isn't usable straight away.** The cloud copies the data in the background, and you can only restore once `READYTOUSE` is `true`. Premium SSD v2 snapshots weren't ready after 5 minutes, even on a small disk.
+- **Snapshots are crash-consistent.** They're taken while besu is running, as if the power were pulled. Besu's database (RocksDB) is built to recover from that on startup. For a clean copy, scale the node to 0 before taking a manual snapshot.
+
+**Restoring a node.** The StatefulSet reuses a PVC by name, so you replace the node's PVC (`data-<fullname>-0`) with one created from the snapshot:
+
+```bash
+kubectl -n <namespace> get volumesnapshot                                   # pick one with READYTOUSE true
+kubectl -n <namespace> scale statefulset <fullname> --replicas=0
+kubectl -n <namespace> delete pvc data-<fullname>-0
+kubectl -n <namespace> apply -f - <<YAML
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-<fullname>-0
+  namespace: <namespace>
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: <fullname>-storage
+  resources:
+    requests:
+      storage: <storage.pvcSizeLimit>          # at least the snapshot's RESTORESIZE
+  dataSource:
+    apiGroup: snapshot.storage.k8s.io
+    kind: VolumeSnapshot
+    name: <snapshot>
+YAML
+kubectl -n <namespace> scale statefulset <fullname> --replicas=1
+```
+
+Besu then starts from the snapshot's block and syncs the rest from its peers. If Argo CD or Flux manages the release with self-heal, pause it first or ignore `/spec/replicas`, or it scales the StatefulSet straight back up. Deleting the PVC deletes the node's current disk (`reclaimPolicy: Delete`), so restore into a new release instead if you want to keep it. The node's keys come from its `<fullname>-keys` Secret, not the data disk, so a restored node keeps its own identity.
