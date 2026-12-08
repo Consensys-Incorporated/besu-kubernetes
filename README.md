@@ -314,7 +314,7 @@ The chart creates a `<fullname>-vss` SnapshotSchedule that selects the node's `d
 
 Check it with `kubectl get snapshotschedule -n <namespace>` (`status.nextSnapshotTime`) and `kubectl get volumesnapshot -n <namespace>`.
 
-- **A snapshot isn't usable straight away.** The cloud copies the data in the background, and you can only restore from a snapshot once its `READYTOUSE` is `true`. Premium SSD v2 snapshots weren't ready after 5 minutes, even on a small disk.
+- **A snapshot isn't usable straight away.** The cloud copies the data in the background, and you can only restore from a snapshot once its `READYTOUSE` is `true`. A scheduled snapshot of a 50Gi Premium SSD v2 disk took about 10 minutes: Azure finished copying after 5, and the VolumeSnapshot showed ready about 5 minutes later. Larger disks take longer.
 - **Snapshots are crash-consistent.** They're taken while besu is running, as if the power were pulled. Besu's database (RocksDB) is built to recover from that on startup.
 
 **Restoring from a snapshot.** Set `restore.snapshot` to the name of a ready `VolumeSnapshot` in the release's namespace:
@@ -325,4 +325,47 @@ restore:
   snapshot: data-besu-node-archive-0-besu-node-archive-vss-202612082000
 ```
 
-The chart adds the snapshot as the `dataSource` of the node's data disk. Kubernetes only uses it when it creates the PVC, so it takes effect on a **new** release. On an existing release, Kubernetes won't allow the change (`StatefulSet ... spec: Forbidden: updates to statefulset spec for fields other than ...`), because a StatefulSet's volume claim template can't be modified. The StatefulSet has to be deleted and recreated, and this also applies when you turn `restore` off again.
+The chart adds the snapshot as the `dataSource` of the node's data disk. To see what that means, it helps to know how the disk is created. A node's StatefulSet doesn't hold its disk directly. It holds a volume claim template, a recipe that Kubernetes uses only to create the node's PVC when that PVC doesn't exist yet:
+
+```
+StatefulSet <fullname>
+  └─ volume claim template: "a <pvcSizeLimit> disk, from <restore.snapshot>"   <- recipe; used only to CREATE the PVC
+PVC data-<fullname>-0                                                          <- the claim, created once from the recipe
+  └─ cloud disk                                                                <- the actual disk
+```
+
+Once the PVC exists, the PVC and its disk live on their own. Changing the recipe doesn't change them, and the recipe can't be changed in place anyway (`StatefulSet ... spec: Forbidden: updates to statefulset spec for fields other than ...`). The fields listed there, including the pod template with the image, args and resources, can still be changed.
+
+- **Restore into a new release.** The StatefulSet is created with the snapshot in its recipe, and the PVC is created from the snapshot. Nothing else to do.
+- **Restore an existing node in place.** Set `restore` in its values (the upgrade or sync is rejected until the next step), then delete the StatefulSet and the PVC: `kubectl delete statefulset <fullname>` and `kubectl delete pvc data-<fullname>-0`. The upgrade or sync then recreates the StatefulSet, and the PVC is created from the snapshot.
+- **Afterwards, leave `restore` set.** Kubernetes ignores the snapshot once the PVC exists, so the node runs, snapshots and upgrades normally, including version changes. Removing `restore` is itself a recipe change and is rejected the same way, so only clear it when the StatefulSet is being recreated anyway (see below).
+
+Deleting a StatefulSet never deletes its PVC: the chart's StatefulSets keep PVCs when deleted or scaled down (`persistentVolumeClaimRetentionPolicy` is `Retain`). A recreated StatefulSet finds the existing `data-<fullname>-0` by name and uses it. `kubectl delete statefulset <fullname> --cascade=orphan` also leaves the pod running, so the StatefulSet can be recreated without restarting besu.
+
+#### Growing a node's disk
+
+The chart doesn't grow disks. **You grow the PVC yourself.** Changing `storage.pvcSizeLimit` on an existing node only changes the recipe, which isn't allowed in place and wouldn't resize the disk anyway. Each node's StorageClass has `allowVolumeExpansion: true`, and disks can only grow, not shrink.
+
+**1. Grow the PVC.** This is the part that matters:
+
+```bash
+kubectl -n <namespace> patch pvc data-<fullname>-0 \
+  -p '{"spec":{"resources":{"requests":{"storage":"100Gi"}}}}'
+kubectl -n <namespace> get pvc data-<fullname>-0 -w     # wait for CAPACITY to show the new size
+```
+
+The CSI driver grows the disk and the kubelet grows the filesystem. Afterwards the PVC and disk are 100Gi while the recipe still says the old size. That's harmless while the PVC exists: Argo CD and Flux don't manage the PVC, because the StatefulSet created it, so they won't shrink it back. You can stop here. The old recipe only matters if the PVC is deleted and created again. For besu that's usually acceptable, because every node holds the same chain and a node with a new disk can resync from its peers.
+
+**2. Bring the values in line (recommended).** So that a re-created disk, or a restore from a snapshot of the larger disk, gets the right size, update the recipe too. Delete only the StatefulSet object, then set the new size and upgrade or sync:
+
+```bash
+kubectl -n <namespace> delete statefulset <fullname> --cascade=orphan    # pod and PVC keep running
+```
+
+```yaml
+storage:
+  pvcSizeLimit: "100Gi"
+# restore: remove it here if it's still set; the StatefulSet is being recreated anyway
+```
+
+The new StatefulSet picks up the running pod and the existing PVC, so besu doesn't restart. Do this before restoring from snapshots taken after the resize: a disk created from a snapshot must be at least the snapshot's size, so a 100Gi snapshot can't be restored into a 50Gi recipe.
