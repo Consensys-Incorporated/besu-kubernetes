@@ -314,7 +314,7 @@ The chart creates a `<fullname>-vss` SnapshotSchedule that selects the node's `d
 
 Check it with `kubectl get snapshotschedule -n <namespace>` (`status.nextSnapshotTime`) and `kubectl get volumesnapshot -n <namespace>`.
 
-- **A snapshot isn't usable straight away.** The cloud copies the data in the background, and you can only restore from a snapshot once its `READYTOUSE` is `true`. A scheduled snapshot of a 50Gi Premium SSD v2 disk took about 10 minutes: Azure finished copying after 5, and the VolumeSnapshot showed ready about 5 minutes later. Larger disks take longer.
+- **A snapshot isn't usable straight away.** The cloud copies the data in the background, and you can only restore from a snapshot once its `READYTOUSE` is `true`. On a 50Gi Azure Premium SSD v2 disk this took between 3.5 and 10 minutes. Larger disks take longer.
 - **Snapshots are crash-consistent.** They're taken while besu is running, as if the power were pulled. Besu's database (RocksDB) is built to recover from that on startup.
 
 **Taking a manual snapshot.** If you need a snapshot outside the schedule, for example just before a risky change, create a `VolumeSnapshot` of the node's PVC with the same class:
