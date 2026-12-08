@@ -317,6 +317,25 @@ Check it with `kubectl get snapshotschedule -n <namespace>` (`status.nextSnapsho
 - **A snapshot isn't usable straight away.** The cloud copies the data in the background, and you can only restore from a snapshot once its `READYTOUSE` is `true`. A scheduled snapshot of a 50Gi Premium SSD v2 disk took about 10 minutes: Azure finished copying after 5, and the VolumeSnapshot showed ready about 5 minutes later. Larger disks take longer.
 - **Snapshots are crash-consistent.** They're taken while besu is running, as if the power were pulled. Besu's database (RocksDB) is built to recover from that on startup.
 
+**Taking a manual snapshot.** If you need a snapshot outside the schedule, for example just before a risky change, create a `VolumeSnapshot` of the node's PVC with the same class:
+
+```bash
+kubectl apply -f - <<YAML
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: <fullname>-manual-$(date -u +%Y%m%d%H%M)
+  namespace: <namespace>
+spec:
+  volumeSnapshotClassName: <fullname>-vsc      # or your snapshot.snapshotClassName
+  source:
+    persistentVolumeClaimName: data-<fullname>-0
+YAML
+kubectl -n <namespace> get volumesnapshot -w      # wait for READYTOUSE true
+```
+
+SnapScheduler doesn't manage manual snapshots, so retention doesn't delete them. Delete them yourself with `kubectl delete volumesnapshot` when you no longer need them. To restore from one, use its name as `restore.snapshot`, as in example 1 below.
+
 **The node's data disk.** The chart owns each node's PVC, so its size, its source snapshot and its lifetime all come from the values:
 
 ```
@@ -340,7 +359,7 @@ storage:
   pvcSizeLimit: "50Gi"           # at least the snapshot's size
 ```
 
-Install the release. Its PVC is created from the snapshot, and besu starts at the snapshot's block and syncs the rest from its peers.
+`snapshot` can be one the schedule took or a manual one. Install the release. Its PVC is created from the snapshot, and besu starts at the snapshot's block and syncs the rest from its peers.
 
 *Example 2: a node's data is corrupt.* Don't repair it in place. Remove the node (`helm uninstall`, or remove it from your GitOps repo), which deletes its PVC and disk, then add it back as in example 1 from an earlier snapshot.
 
