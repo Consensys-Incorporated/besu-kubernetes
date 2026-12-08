@@ -33,27 +33,6 @@ spec:
       app.kubernetes.io/release: {{ .Release.Name }}
       app.kubernetes.io/managed-by: helm
   serviceName: {{ include "besu-node.fullname" . }}
-  volumeClaimTemplates:
-  - metadata:
-      name: data
-{{- if and (eq .Values.cluster.provider "azure") (eq .Values.storage.azure.diskType "local-nvme") }}
-      annotations:
-        # required by Azure Container Storage for a PVC (rather than a generic ephemeral volume) on local NVMe
-        localdisk.csi.acstor.io/accept-ephemeral-storage: "true"
-{{- end }}
-    spec:
-      accessModes: [ "ReadWriteOnce" ]
-      storageClassName: {{ include "besu-node.fullname" . }}-storage
-      resources:
-        requests:
-          storage: "{{ .Values.storage.pvcSizeLimit }}"
-{{- if and .Values.restore.enabled (has .Values.cluster.provider (list "aws" "azure")) }}
-      # Create the data disk from a VolumeSnapshot. Only applies when the PVC is created
-      dataSource:
-        apiGroup: snapshot.storage.k8s.io
-        kind: VolumeSnapshot
-        name: {{ required "restore.snapshot must name a VolumeSnapshot when restore.enabled is true" .Values.restore.snapshot }}
-{{- end }}
   template:
     metadata:
       labels:
@@ -228,6 +207,10 @@ spec:
           initialDelaySeconds: 180
           periodSeconds: 60
       volumes:
+      # The chart owns this PVC (node-pvc.yaml), so resizing, restoring and deleting it follow the values
+      - name: data
+        persistentVolumeClaim:
+          claimName: data-{{ include "besu-node.fullname" . }}-0
       - name: tmp
         emptyDir: {}
       - name: genesis

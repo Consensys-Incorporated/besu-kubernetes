@@ -45,7 +45,7 @@ metadata:
     helm.sh/chart: {{ include "besu-node.chart" . }}
   namespace: {{ .Release.Namespace }}
 spec:
-  # The StatefulSet copies its selector labels onto the PVCs it creates, so this matches the node's data PVC
+  # Matches the labels on the node's data PVC (node-pvc.yaml)
   claimSelector:
     matchLabels:
       app.kubernetes.io/name: besu-statefulset

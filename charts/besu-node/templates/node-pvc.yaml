@@ -1,0 +1,35 @@
+---
+# The node's data disk. The chart owns it rather than a StatefulSet volumeClaimTemplate (each release is one
+# replica), so storage.pvcSizeLimit grows the disk and the disk is deleted with the release. The name and
+# labels match what the volumeClaimTemplate used to create, so the PVCs of existing releases are reused.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-{{ include "besu-node.fullname" . }}-0
+  labels:
+    app.kubernetes.io/name: besu-statefulset
+    app.kubernetes.io/component: besu
+    app.kubernetes.io/part-of: {{ include "besu-node.fullname" . }}
+    app.kubernetes.io/namespace: {{ .Release.Namespace }}
+    app.kubernetes.io/release: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: helm
+{{- if and (eq .Values.cluster.provider "azure") (eq .Values.storage.azure.diskType "local-nvme") }}
+  annotations:
+    # required by Azure Container Storage for a PVC (rather than a generic ephemeral volume) on local NVMe
+    localdisk.csi.acstor.io/accept-ephemeral-storage: "true"
+{{- end }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  accessModes: [ "ReadWriteOnce" ]
+  storageClassName: {{ include "besu-node.fullname" . }}-storage
+  resources:
+    requests:
+      storage: "{{ .Values.storage.pvcSizeLimit }}"
+{{- if and .Values.restore.enabled (has .Values.cluster.provider (list "aws" "azure")) }}
+  # Create the disk from a VolumeSnapshot. A PVC's dataSource is fixed once it exists, so this only applies
+  # when the PVC is created
+  dataSource:
+    apiGroup: snapshot.storage.k8s.io
+    kind: VolumeSnapshot
+    name: {{ required "restore.snapshot must name a VolumeSnapshot when restore.enabled is true" .Values.restore.snapshot }}
+{{- end }}
