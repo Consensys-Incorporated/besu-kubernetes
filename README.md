@@ -282,11 +282,13 @@ Before you turn either on:
 - **Lock down the API.** By default RPC has no authentication (`node.besu.rpc.authenticationEnabled: false`) and `node.besu.rpc.api` includes `ADMIN`, `DEBUG` and `PERM`. Turn authentication on, cut the API list down to what clients need (for example `["ETH","NET","WEB3"]`), or both.
 - **Use a controller that routes to pods.** The node Service is headless (`node.service.headless: true`), so the Ingress or Gateway has to send traffic straight to the pod. Traefik, ingress-nginx, Envoy Gateway and the AWS Load Balancer Controller with `alb.ingress.kubernetes.io/target-type: ip` do this. Controllers that need a NodePort Service, such as the AWS controller's `instance` target type, won't work, because the chart doesn't create one.
 
-### _Volume snapshots and restore (optional):_
+### _Scheduled volume snapshots (optional):_
 
-The chart doesn't take backups. To snapshot a node's data disk on a schedule, add a CSI VolumeSnapshotClass and [SnapScheduler](https://backube.github.io/snapscheduler/), an operator that creates `VolumeSnapshot`s on a cron schedule and prunes old ones. You don't need to snapshot every node. Snapshot the ones that are slow to rebuild, usually an archive node (`dataStorageFormat: FOREST`, `syncMode: FULL`), which holds the full chain history. A snapshot can only be restored into a node with the same `dataStorageFormat`: besu won't open a FOREST database as BONSAI, or the reverse.
+`besu-node` can snapshot a node's data disk on a schedule using [SnapScheduler](https://backube.github.io/snapscheduler/), an operator that creates CSI `VolumeSnapshot`s on a cron schedule and prunes old ones. It isn't a dependency of the chart. Like the ServiceMonitor and kube-prometheus-stack, you install it in the cluster yourself, and the chart only adds a `SnapshotSchedule` for the node when `snapshots.enabled` is true. Without SnapScheduler, an enabled release fails to install with `no matches for kind "SnapshotSchedule"`.
 
-**1. Snapshot support.** Check that the `VolumeSnapshot` CRDs exist (`kubectl get crd volumesnapshots.snapshot.storage.k8s.io`) and that there's a VolumeSnapshotClass for your disk driver (`kubectl get volumesnapshotclass`). AKS ships the CRDs and snapshot controller, but a cluster may have no class. On EKS, install the `snapshot-controller` add-on. Then add a class:
+You don't need to snapshot every node. Snapshot the ones that are slow to rebuild, usually an archive node (`dataStorageFormat: FOREST`, `syncMode: FULL`), which holds the full chain history.
+
+**1. Snapshot support for your disks.** The cluster needs the `VolumeSnapshot` CRDs, a snapshot controller and a VolumeSnapshotClass for the disk's CSI driver. AKS ships the CRDs and controller but may have no class. On EKS, install the `snapshot-controller` add-on. Check with `kubectl get crd volumesnapshots.snapshot.storage.k8s.io` and `kubectl get volumesnapshotclass`, then add a class if you need one:
 
 ```yaml
 apiVersion: snapshot.storage.k8s.io/v1
@@ -294,66 +296,34 @@ kind: VolumeSnapshotClass
 metadata:
   name: besu-azuredisk-vsc
 driver: disk.csi.azure.com      # ebs.csi.aws.com on AWS
-deletionPolicy: Delete           # Azure snapshots are deleted with their VolumeSnapshot
+deletionPolicy: Delete           # the cloud snapshot is deleted with its VolumeSnapshot
 parameters:
   incremental: "true"            # Azure only; Premium SSD v2 and Ultra Disk only support incremental snapshots
 ```
 
-**2. SnapScheduler.**
+See [Kubernetes volume snapshots](https://kubernetes.io/docs/concepts/storage/volume-snapshots/), [Azure Disk CSI snapshots](https://github.com/kubernetes-sigs/azuredisk-csi-driver/tree/master/deploy/example/snapshot) and [EKS CSI snapshot controller](https://docs.aws.amazon.com/eks/latest/userguide/csi-snapshot-controller.html).
+
+**2. SnapScheduler**, once per cluster ([install docs](https://backube.github.io/snapscheduler/install.html)):
 
 ```bash
 helm repo add backube https://backube.github.io/helm-charts/
 helm install snapscheduler backube/snapscheduler -n snapscheduler --create-namespace
 ```
 
-**3. A schedule** in the node's namespace. `claimSelector` picks PVCs by label. The StatefulSet copies its selector labels onto the PVCs it creates, so every besu-node PVC carries `app.kubernetes.io/release: <release>`. The cron spec runs in UTC:
+**3. Turn it on for a node.** For example, twice a day at 07:30 and 19:30 AEST, keeping a week of snapshots:
 
 ```yaml
-apiVersion: snapscheduler.backube/v1
-kind: SnapshotSchedule
-metadata:
-  name: besu-archive-12h
-  namespace: besu
-spec:
-  claimSelector:
-    matchLabels:
-      app.kubernetes.io/release: besu-node-archive
-  schedule: "30 9,21 * * *"      # 09:30 and 21:30 UTC
+snapshots:
+  enabled: true
+  schedule: "30 9,21 * * *"          # cron, evaluated in UTC
+  snapshotClassName: besu-azuredisk-vsc
   retention:
-    maxCount: 14                 # snapshots kept per PVC; older ones are deleted
-  snapshotTemplate:
-    snapshotClassName: besu-azuredisk-vsc
+    maxCount: 14
 ```
+
+The chart creates a `<fullname>-snapshots` SnapshotSchedule that selects the node's `data-<fullname>-0` PVC. If `snapshotClassName` is empty, snapshots use the cluster's default VolumeSnapshotClass and fail if there isn't one. See [SnapScheduler usage](https://backube.github.io/snapscheduler/usage.html) for the schedule and retention options.
 
 Check it with `kubectl get snapshotschedule -n <namespace>` (`status.nextSnapshotTime`) and `kubectl get volumesnapshot -n <namespace>`.
 
-- **A snapshot isn't usable straight away.** The cloud copies the data in the background, and you can only restore once `READYTOUSE` is `true`. Premium SSD v2 snapshots weren't ready after 5 minutes, even on a small disk.
-- **Snapshots are crash-consistent.** They're taken while besu is running, as if the power were pulled. Besu's database (RocksDB) is built to recover from that on startup. For a clean copy, scale the node to 0 before taking a manual snapshot.
-
-**Restoring a node.** The StatefulSet reuses a PVC by name, so you replace the node's PVC (`data-<fullname>-0`) with one created from the snapshot:
-
-```bash
-kubectl -n <namespace> get volumesnapshot                                   # pick one with READYTOUSE true
-kubectl -n <namespace> scale statefulset <fullname> --replicas=0
-kubectl -n <namespace> delete pvc data-<fullname>-0
-kubectl -n <namespace> apply -f - <<YAML
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: data-<fullname>-0
-  namespace: <namespace>
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: <fullname>-storage
-  resources:
-    requests:
-      storage: <storage.pvcSizeLimit>          # at least the snapshot's RESTORESIZE
-  dataSource:
-    apiGroup: snapshot.storage.k8s.io
-    kind: VolumeSnapshot
-    name: <snapshot>
-YAML
-kubectl -n <namespace> scale statefulset <fullname> --replicas=1
-```
-
-Besu then starts from the snapshot's block and syncs the rest from its peers. If Argo CD or Flux manages the release with self-heal, pause it first or ignore `/spec/replicas`, or it scales the StatefulSet straight back up. Deleting the PVC deletes the node's current disk (`reclaimPolicy: Delete`), so restore into a new release instead if you want to keep it. The node's keys come from its `<fullname>-keys` Secret, not the data disk, so a restored node keeps its own identity.
+- **A snapshot isn't usable straight away.** The cloud copies the data in the background, and you can only restore from a snapshot once its `READYTOUSE` is `true`. Premium SSD v2 snapshots weren't ready after 5 minutes, even on a small disk.
+- **Snapshots are crash-consistent.** They're taken while besu is running, as if the power were pulled. Besu's database (RocksDB) is built to recover from that on startup.

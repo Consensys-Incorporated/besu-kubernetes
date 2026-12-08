@@ -1,0 +1,47 @@
+{{- if .Values.snapshots.enabled }}
+# Needs SnapScheduler (snapscheduler.backube/v1 CRDs) installed in the cluster, like the ServiceMonitor needs prometheus-operator
+---
+apiVersion: snapscheduler.backube/v1
+kind: SnapshotSchedule
+metadata:
+  name: {{ include "besu-node.fullname" . }}-snapshots
+  labels:
+    app.kubernetes.io/name: {{ include "besu-node.fullname" . }}-snapshots
+    app.kubernetes.io/component: snapshots
+    app.kubernetes.io/part-of: {{ include "besu-node.fullname" . }}
+    app.kubernetes.io/namespace: {{ .Release.Namespace }}
+    app.kubernetes.io/release: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: helm
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    helm.sh/chart: {{ include "besu-node.chart" . }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  # The StatefulSet copies its selector labels onto the PVCs it creates, so this matches the node's data PVC
+  claimSelector:
+    matchLabels:
+      app.kubernetes.io/name: besu-statefulset
+      app.kubernetes.io/part-of: {{ include "besu-node.fullname" . }}
+      app.kubernetes.io/release: {{ .Release.Name }}
+  schedule: {{ .Values.snapshots.schedule | quote }}
+  {{- with .Values.snapshots.retention }}
+  {{- if or .maxCount .expires }}
+  retention:
+    {{- with .maxCount }}
+    maxCount: {{ . }}
+    {{- end }}
+    {{- with .expires }}
+    expires: {{ . | quote }}
+    {{- end }}
+  {{- end }}
+  {{- end }}
+  snapshotTemplate:
+    {{- with .Values.snapshots.snapshotClassName }}
+    snapshotClassName: {{ . }}
+    {{- end }}
+    labels:
+      app.kubernetes.io/part-of: {{ include "besu-node.fullname" . }}
+      app.kubernetes.io/release: {{ .Release.Name }}
+      {{- with .Values.snapshots.labels }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+{{- end }}
