@@ -1,0 +1,74 @@
+{{- /* Snapshots need a CSI disk: aws/azure managed disks, not local-nvme */}}
+{{- $provider := .Values.cluster.provider }}
+{{- $diskType := ternary .Values.storage.aws.diskType .Values.storage.azure.diskType (eq $provider "aws") }}
+{{- if and .Values.snapshot.enabled (has $provider (list "aws" "azure")) (ne $diskType "local-nvme") }}
+{{- if not .Values.snapshot.snapshotClassName }}
+---
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: {{ include "besu-node.fullname" . }}-vsc
+  labels:
+    app.kubernetes.io/name: {{ include "besu-node.fullname" . }}-vsc
+    app.kubernetes.io/component: snapshots
+    app.kubernetes.io/part-of: {{ include "besu-node.fullname" . }}
+    app.kubernetes.io/release: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: helm
+    helm.sh/chart: {{ include "besu-node.chart" . }}
+deletionPolicy: Delete
+{{- if eq $provider "aws" }}
+driver: ebs.csi.aws.com
+parameters:
+  tagSpecification_1: "name={{ include "besu-node.fullname" . }}"
+  tagSpecification_2: "data-storage-format={{ .Values.node.besu.dataStorageFormat }}"
+  tagSpecification_3: "sync-mode={{ .Values.node.besu.syncMode }}"
+{{- else }}
+driver: disk.csi.azure.com
+parameters:
+  incremental: "true"   # Premium SSD v2 and Ultra Disk only support incremental snapshots
+{{- end }}
+{{- end }}
+---
+# Needs SnapScheduler (snapscheduler.backube/v1 CRDs) installed in the cluster, like the ServiceMonitor needs prometheus-operator
+apiVersion: snapscheduler.backube/v1
+kind: SnapshotSchedule
+metadata:
+  name: {{ include "besu-node.fullname" . }}-vss
+  labels:
+    app.kubernetes.io/name: {{ include "besu-node.fullname" . }}-vss
+    app.kubernetes.io/component: snapshots
+    app.kubernetes.io/part-of: {{ include "besu-node.fullname" . }}
+    app.kubernetes.io/namespace: {{ .Release.Namespace }}
+    app.kubernetes.io/release: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: helm
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    helm.sh/chart: {{ include "besu-node.chart" . }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  # Matches the labels on the node's data PVC (node-pvc.yaml)
+  claimSelector:
+    matchLabels:
+      app.kubernetes.io/name: besu-statefulset
+      app.kubernetes.io/part-of: {{ include "besu-node.fullname" . }}
+      app.kubernetes.io/release: {{ .Release.Name }}
+  schedule: {{ .Values.snapshot.schedule | quote }}
+  {{- with .Values.snapshot.retention }}
+  {{- if or .expires .maxCount }}
+  retention:
+    {{- with .expires }}
+    expires: {{ . | quote }}
+    {{- end }}
+    {{- with .maxCount }}
+    maxCount: {{ . }}
+    {{- end }}
+  {{- end }}
+  {{- end }}
+  snapshotTemplate:
+    snapshotClassName: {{ .Values.snapshot.snapshotClassName | default (printf "%s-vsc" (include "besu-node.fullname" .)) }}
+    labels:
+      app.kubernetes.io/part-of: {{ include "besu-node.fullname" . }}
+      app.kubernetes.io/release: {{ .Release.Name }}
+      {{- with .Values.snapshot.labels }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+{{- end }}
